@@ -2,8 +2,6 @@ package selectlogging
 
 import (
 	"context"
-	"errors"
-	"io"
 	"time"
 
 	"github.com/grpc-ecosystem/go-grpc-middleware/v2/interceptors/logging"
@@ -37,10 +35,11 @@ type monitoredClientStream struct {
 	reporter  Reporter
 	startTime time.Time
 
-	method  string
-	desc    *grpc.StreamDesc
-	matcher selector.Matcher
-	ignore  bool
+	method   string
+	desc     *grpc.StreamDesc
+	matcher  selector.Matcher
+	ignore   bool
+	finished bool
 }
 
 func (s *monitoredClientStream) SendMsg(m any) error {
@@ -61,17 +60,11 @@ func (s *monitoredClientStream) RecvMsg(m any) error {
 	err := s.ClientStream.RecvMsg(m)
 	if !s.ignore {
 		s.reporter.PostMsgReceive(m, err, time.Since(start))
-	}
-
-	if err == nil {
-		return nil
-	}
-	var postErr error
-	if errors.Is(err, io.EOF) {
-		postErr = err
-	}
-	if !s.ignore {
-		s.reporter.PostCall(postErr, time.Since(s.startTime))
+		if !s.finished && (err != nil || !s.desc.ServerStreams) {
+			// A successful receive completes a client-streaming RPC with a single response.
+			s.finished = true
+			s.reporter.PostCall(err, time.Since(s.startTime))
+		}
 	}
 	return err
 }
