@@ -4,7 +4,10 @@ import (
 	"context"
 	"io"
 	"reflect"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/grpc-ecosystem/go-grpc-middleware/v2/interceptors"
 	"github.com/grpc-ecosystem/go-grpc-middleware/v2/interceptors/logging"
@@ -22,6 +25,11 @@ type testClientStream struct {
 
 func (s *testClientStream) Context() context.Context { return s.ctx }
 func (s *testClientStream) SendMsg(any) error        { return nil }
+
+func (s *testClientStream) open(ctx context.Context, _ *grpc.StreamDesc, _ *grpc.ClientConn, _ string, _ ...grpc.CallOption) (grpc.ClientStream, error) {
+	s.ctx = ctx
+	return s, nil
+}
 
 func (s *testClientStream) RecvMsg(any) error {
 	err := s.receives[0]
@@ -61,10 +69,8 @@ func TestStreamClientInterceptorFinish(t *testing.T) {
 			})
 			matcher := selector.MatchFunc(func(context.Context, interceptors.CallMeta) bool { return !tc.ignore })
 			interceptor := StreamClientInterceptor(logger, matcher, WithLogOnEvents(FinishCall))
-			stream, err := interceptor(context.Background(), &tc.desc, nil, "/test.Service/Stream",
-				func(ctx context.Context, _ *grpc.StreamDesc, _ *grpc.ClientConn, _ string, _ ...grpc.CallOption) (grpc.ClientStream, error) {
-					return &testClientStream{ctx: ctx, receives: tc.receives}, nil
-				})
+			fake := &testClientStream{receives: tc.receives}
+			stream, err := interceptor(context.Background(), &tc.desc, nil, "/test.Service/Stream", fake.open)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -85,5 +91,103 @@ func TestStreamClientInterceptorFinish(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestStreamClientInterceptorRechecksFilterBeforeFinish(t *testing.T) {
+	converting := make(chan struct{})
+	release := make(chan struct{})
+	resume := sync.OnceFunc(func() { close(release) })
+	defer resume()
+
+	var first sync.Once
+	var finishes int
+	logger := logging.LoggerFunc(func(_ context.Context, _ logging.Level, msg string, _ ...any) {
+		if msg == "finished call" {
+			finishes++
+		}
+	})
+	matcher := selector.MatchFunc(func(context.Context, interceptors.CallMeta) bool { return false })
+	code := WithCodes(func(err error) codes.Code {
+		first.Do(func() {
+			close(converting)
+			<-release
+		})
+		return status.Code(err)
+	})
+	interceptor := StreamClientInterceptor(logger, matcher, WithLogOnEvents(FinishCall), code)
+	denied := status.Error(codes.PermissionDenied, "test RPC denied")
+	fake := &testClientStream{receives: []error{denied}}
+	desc := &grpc.StreamDesc{ClientStreams: true, ServerStreams: true}
+	stream, err := interceptor(context.Background(), desc, nil, "/test.Service/Bidi", fake.open)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	received := make(chan error, 1)
+	go func() { received <- stream.RecvMsg(nil) }()
+	select {
+	case <-converting:
+	case <-time.After(5 * time.Second):
+		t.Fatal("receive did not enter the logging callback")
+	}
+	err = stream.SendMsg(nil)
+	resume()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := <-received; err != denied {
+		t.Fatalf("receive returned %v, want %v", err, denied)
+	}
+	if finishes != 0 {
+		t.Errorf("finish logs after matcher rejected the stream = %d, want 0", finishes)
+	}
+}
+
+func TestStreamClientInterceptorLogsStartOnceWithConcurrentSendAndReceive(t *testing.T) {
+	converting := make(chan struct{}, 2)
+	release := make(chan struct{})
+	resume := sync.OnceFunc(func() { close(release) })
+	defer resume()
+
+	var starts atomic.Int32
+	logger := logging.LoggerFunc(func(_ context.Context, _ logging.Level, msg string, _ ...any) {
+		if msg == "started call" {
+			starts.Add(1)
+		}
+	})
+	matcher := selector.MatchFunc(func(context.Context, interceptors.CallMeta) bool { return true })
+	code := WithCodes(func(err error) codes.Code {
+		converting <- struct{}{}
+		<-release
+		return status.Code(err)
+	})
+	interceptor := StreamClientInterceptor(logger, matcher, WithLogOnEvents(StartCall), code)
+	fake := &testClientStream{receives: []error{nil}}
+	desc := &grpc.StreamDesc{ClientStreams: true, ServerStreams: true}
+	stream, err := interceptor(context.Background(), desc, nil, "/test.Service/Bidi", fake.open)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan error, 2)
+	go func() { done <- stream.SendMsg(nil) }()
+	go func() { done <- stream.RecvMsg(nil) }()
+	timeout := time.After(5 * time.Second)
+	for range 2 {
+		select {
+		case <-converting:
+		case <-timeout:
+			t.Fatal("send and receive did not enter the logging callback")
+		}
+	}
+	resume()
+	for range 2 {
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+	}
+	if got := starts.Load(); got != 1 {
+		t.Errorf("start logs = %d, want 1", got)
 	}
 }
