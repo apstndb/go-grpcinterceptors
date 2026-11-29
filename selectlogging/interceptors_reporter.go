@@ -69,13 +69,12 @@ func reportable(logger logging.Logger, opts *options) interceptors.CommonReporta
 			singleUseFields = singleUseFields.AppendUnique(logging.Fields{"grpc.request.deadline", d.Format(opts.timestampFormat)})
 		}
 		return &reporter{
-			CallMeta:        c,
-			ctx:             ctx,
-			startCallLogged: false,
-			opts:            opts,
-			fields:          fields.WithUnique(singleUseFields),
-			logger:          logger,
-			kind:            kind,
+			CallMeta: c,
+			ctx:      ctx,
+			opts:     opts,
+			fields:   fields.WithUnique(singleUseFields),
+			logger:   logger,
+			kind:     kind,
 		}, logging.InjectFields(ctx, fields)
 	}
 }

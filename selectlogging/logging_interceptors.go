@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sync/atomic"
 	"time"
 
 	"github.com/grpc-ecosystem/go-grpc-middleware/v2/interceptors/logging"
@@ -19,7 +20,7 @@ type reporter struct {
 
 	ctx             context.Context
 	kind            string
-	startCallLogged bool
+	startCallLogged atomic.Bool
 
 	opts   *options
 	fields logging.Fields
@@ -49,8 +50,7 @@ func (c *reporter) PostMsgSend(payload any, err error, duration time.Duration) {
 	if err != nil {
 		fields = fields.AppendUnique(logging.Fields{"grpc.error", fmt.Sprintf("%v", err)})
 	}
-	if !c.startCallLogged && has(c.opts.loggableEvents, StartCall) {
-		c.startCallLogged = true
+	if has(c.opts.loggableEvents, StartCall) && c.startCallLogged.CompareAndSwap(false, true) {
 		c.logger.Log(c.ctx, logLvl, "started call", fields.AppendUnique(c.opts.durationFieldFunc(duration))...)
 	}
 
@@ -96,8 +96,7 @@ func (c *reporter) PostMsgReceive(payload any, err error, duration time.Duration
 	if err != nil {
 		fields = fields.AppendUnique(logging.Fields{"grpc.error", fmt.Sprintf("%v", err)})
 	}
-	if !c.startCallLogged && has(c.opts.loggableEvents, StartCall) {
-		c.startCallLogged = true
+	if has(c.opts.loggableEvents, StartCall) && c.startCallLogged.CompareAndSwap(false, true) {
 		c.logger.Log(c.ctx, logLvl, "started call", fields.AppendUnique(c.opts.durationFieldFunc(duration))...)
 	}
 

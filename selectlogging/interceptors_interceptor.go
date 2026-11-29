@@ -2,8 +2,7 @@ package selectlogging
 
 import (
 	"context"
-	"errors"
-	"io"
+	"sync/atomic"
 	"time"
 
 	"github.com/grpc-ecosystem/go-grpc-middleware/v2/interceptors/logging"
@@ -37,10 +36,11 @@ type monitoredClientStream struct {
 	reporter  Reporter
 	startTime time.Time
 
-	method  string
-	desc    *grpc.StreamDesc
-	matcher selector.Matcher
-	ignore  bool
+	method   string
+	desc     *grpc.StreamDesc
+	matcher  selector.Matcher
+	ignore   atomic.Bool
+	finished bool
 }
 
 func (s *monitoredClientStream) SendMsg(m any) error {
@@ -51,7 +51,7 @@ func (s *monitoredClientStream) SendMsg(m any) error {
 	if s.matcher.Match(s.Context(), cm) {
 		s.reporter.PostMsgSend(m, err, time.Since(start))
 	} else {
-		s.ignore = true
+		s.ignore.Store(true)
 	}
 	return err
 }
@@ -59,19 +59,14 @@ func (s *monitoredClientStream) SendMsg(m any) error {
 func (s *monitoredClientStream) RecvMsg(m any) error {
 	start := time.Now()
 	err := s.ClientStream.RecvMsg(m)
-	if !s.ignore {
+	if !s.ignore.Load() {
 		s.reporter.PostMsgReceive(m, err, time.Since(start))
 	}
-
-	if err == nil {
-		return nil
-	}
-	var postErr error
-	if errors.Is(err, io.EOF) {
-		postErr = err
-	}
-	if !s.ignore {
-		s.reporter.PostCall(postErr, time.Since(s.startTime))
+	// A concurrent send may reject the stream during PostMsgReceive.
+	if !s.finished && (err != nil || !s.desc.ServerStreams) && !s.ignore.Load() {
+		// A successful receive completes a client-streaming RPC with a single response.
+		s.finished = true
+		s.reporter.PostCall(err, time.Since(s.startTime))
 	}
 	return err
 }
