@@ -13,8 +13,9 @@ import (
 )
 
 // StreamClientInterceptor reports client-side stream RPCs.
-// The matcher checks outgoing messages. A nonmatching send suppresses receive
-// and finish reports for the rest of the stream.
+// The matcher checks outgoing messages. A nonmatching send suppresses
+// subsequent receive and finish reports. Reports already in progress can
+// still be logged.
 func StreamClientInterceptor(logger logging.Logger, m selector.Matcher, opts ...Option) grpc.StreamClientInterceptor {
 	o := evaluateClientOpt(opts)
 	reporter := reportable(logger, o)

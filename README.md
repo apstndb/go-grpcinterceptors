@@ -1,2 +1,2 @@
 - [selectlogging](./selectlogging): derived version of [`logging.StreamClientInterceptor`](https://pkg.go.dev/github.com/grpc-ecosystem/go-grpc-middleware/v2/interceptors/logging) with [`selector.Matcher`](https://pkg.go.dev/github.com/grpc-ecosystem/go-grpc-middleware/v2/interceptors/selector#Matcher) of [go-grpc-middleware](https://github.com/grpc-ecosystem/go-grpc-middleware).
-  - The matcher checks each sent message via `ReqOrNil`. Matching sends can be logged. Once a send fails to match, receive and finish logging are suppressed for the rest of that stream.
+  - The matcher checks each sent message via `ReqOrNil`. Matching sends can be logged. A nonmatching send suppresses subsequent receive and finish reports. Reports already in progress can still be logged.
