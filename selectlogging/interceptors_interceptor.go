@@ -12,7 +12,9 @@ import (
 	"google.golang.org/grpc"
 )
 
-// StreamClientInterceptor is a gRPC client-side interceptor that provides reporting for Stream RPCs.
+// StreamClientInterceptor reports client-side stream RPCs.
+// The matcher checks outgoing messages. A nonmatching send suppresses receive
+// and finish reports for the rest of the stream.
 func StreamClientInterceptor(logger logging.Logger, m selector.Matcher, opts ...Option) grpc.StreamClientInterceptor {
 	o := evaluateClientOpt(opts)
 	reporter := reportable(logger, o)
@@ -29,7 +31,6 @@ func StreamClientInterceptor(logger logging.Logger, m selector.Matcher, opts ...
 }
 
 // monitoredClientStream wraps grpc.ClientStream allowing each Sent/Recv of message to report.
-// Note: modified version to support Matcher in SendMsg/RecvMsg
 type monitoredClientStream struct {
 	grpc.ClientStream
 
